@@ -5,6 +5,23 @@ import 'package:jar/services/ai_label_parser_service.dart';
 import 'package:jar/models/parsed_label_data.dart';
 
 class LabelParserService {
+  /// Claves de otros campos y texto de cabeceras/direcciones que nunca deben
+  /// confundirse con una descripción.
+  static final RegExp _fieldKeyRegex = RegExp(
+    r'\b(quant|qty|cantidad|customer|gtin|sscc|batch|order|vendor|serie|'
+    r'partida|page|net|gross|peso|fecha|date|pal|plt|pallets?|desc|lot|lote|'
+    r'material|code|codigo|código|ref|art|nave|km|calle|ctra|ctra|carretera|'
+    r'avenida|paseo|camino|ronda|polig|poligono|polígono|industrial)\b'
+    r'|descrip|denominaci|d[ée]signation|libell',
+    caseSensitive: false,
+  );
+
+  static final RegExp _hasNoLetters = RegExp(r'^[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]*$');
+  static final RegExp _palletValue =
+      RegExp(r'\b\d+\s*[/|\\]?\s*(pal|plt)\b', caseSensitive: false);
+  static final RegExp _barcodePayload = RegExp(r'\(\d{2,4}\)\s*\d{6,}|\d{8,}');
+  static final RegExp _dateOnly = RegExp(r'^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}$');
+
   ParsedLabelData parseRecognizedText(RecognizedText recognizedText) {
     final productKeys = [
       'Material Code',
@@ -15,7 +32,14 @@ class LabelParserService {
       'Art.'
     ];
     final lotKeys = ['Batch', 'Lote', 'Lot', 'Partida', 'Serie', 'B.'];
-    final descKeys = ['Description', 'Desc', 'Descripción', 'Denominación'];
+    final descKeys = [
+      'Description',
+      'Desc',
+      'Descripción',
+      'Denominación',
+      'Désignation',
+      'Libellé'
+    ];
 
     List<TextLine> allLines = _getAllLines(recognizedText);
 
@@ -33,8 +57,12 @@ class LabelParserService {
     foundLot = lotResult?.value;
 
     if (productLabelRect != null) {
-      foundDescription =
-          _findTextBelow(allLines, productLabelRect, maxDistanceLines: 3);
+      foundDescription = _findDescriptionNearProduct(
+        allLines,
+        productLabelRect,
+        foundProduct,
+        foundLot,
+      );
     }
     if (foundDescription == null) {
       final descResult = _findValueSmart(allLines, descKeys);
@@ -54,6 +82,129 @@ class LabelParserService {
   Future<ParsedLabelData?> parseWithAi(String rawText) async {
     final aiService = locator<AiLabelParserService>();
     return await aiService.parseWithAi(rawText);
+  }
+
+  /// Busca la descripción en la(s) fila(s) del código de producto: suele estar
+  /// en la columna derecha de la misma fila o justo debajo, ignorando líneas
+  /// que en realidad son otros campos (Quant:, fechas, pallets, códigos de
+  /// barras...) y admitiendo descripciones multilínea contiguas.
+  String? _findDescriptionNearProduct(
+    List<TextLine> lines,
+    Rect productRect,
+    String? product,
+    String? lot,
+  ) {
+    final rows = _groupLinesInRows(lines);
+
+    int? productRow;
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].any((l) => l.boundingBox == productRect)) {
+        productRow = i;
+        break;
+      }
+    }
+    if (productRow == null) {
+      double best = double.infinity;
+      for (var i = 0; i < rows.length; i++) {
+        final dy = (rows[i]
+                        .map((l) => l.boundingBox.center.dy)
+                        .reduce((a, b) => a + b) /
+                    rows[i].length -
+                productRect.center.dy)
+            .abs();
+        if (dy < best) {
+          best = dy;
+          productRow = i;
+        }
+      }
+    }
+    if (productRow == null) return null;
+
+    String? description;
+    Rect? descriptionRect;
+    final maxRows = rows.length < productRow + 4 ? rows.length : productRow + 4;
+    for (var r = productRow; r < maxRows; r++) {
+      final descBefore = description;
+      var appendedThisRow = false;
+      for (final line in rows[r]) {
+        if (line.boundingBox == productRect) continue;
+        if (!_looksLikeDescription(line.text, product: product, lot: lot)) {
+          continue;
+        }
+        if (description == null) {
+          description = line.text;
+          descriptionRect = line.boundingBox;
+          appendedThisRow = true;
+        } else if (_overlapsHorizontally(descriptionRect!, line.boundingBox)) {
+          description = '$description ${line.text}';
+          descriptionRect = _unionRect(descriptionRect, line.boundingBox);
+          appendedThisRow = true;
+        }
+      }
+      if (descBefore != null && !appendedThisRow) break;
+    }
+    return description;
+  }
+
+  bool _overlapsHorizontally(Rect a, Rect b) =>
+      a.left < b.right && a.right > b.left;
+
+  bool _looksLikeDescription(String text, {String? product, String? lot}) {
+    final t = text.trim();
+    if (t.length < 3) return false;
+    if (_hasNoLetters.hasMatch(t)) return false;
+    if (_fieldKeyRegex.hasMatch(t)) return false;
+    if (_palletValue.hasMatch(t)) return false;
+    if (_barcodePayload.hasMatch(t)) return false;
+    if (_dateOnly.hasMatch(t)) return false;
+    if (product != null && t.toLowerCase() == product.trim().toLowerCase()) {
+      return false;
+    }
+    if (lot != null && t.toLowerCase() == lot.trim().toLowerCase()) {
+      return false;
+    }
+    return true;
+  }
+
+  /// Agrupa líneas OCR en filas visuales: una línea pertenece a una fila si su
+  /// centro vertical está a menos de media altura de la primera línea de la
+  /// fila (ancla fija para no "arrastrar" la fila hacia abajo).
+  List<List<TextLine>> _groupLinesInRows(List<TextLine> lines) {
+    final sorted = [...lines]..sort(
+        (a, b) => a.boundingBox.center.dy.compareTo(b.boundingBox.center.dy));
+
+    final rows = <List<TextLine>>[];
+    for (final line in sorted) {
+      final dy = line.boundingBox.center.dy;
+      List<TextLine>? target;
+      for (final row in rows) {
+        final anchor = row.first.boundingBox.center.dy;
+        final h = row.first.boundingBox.height;
+        if ((anchor - dy).abs() <= h * 0.5) {
+          target = row;
+          break;
+        }
+      }
+      if (target == null) {
+        rows.add([line]);
+      } else {
+        target.add(line);
+      }
+    }
+    for (final row in rows) {
+      row.sort((a, b) => a.boundingBox.left.compareTo(b.boundingBox.left));
+    }
+    return rows;
+  }
+
+  Rect _unionRect(Rect? a, Rect b) {
+    if (a == null) return b;
+    return Rect.fromLTRB(
+      a.left < b.left ? a.left : b.left,
+      a.top < b.top ? a.top : b.top,
+      a.right > b.right ? a.right : b.right,
+      a.bottom > b.bottom ? a.bottom : b.bottom,
+    );
   }
 
   _ResultWithRect? _findValueSmart(List<TextLine> lines, List<String> keys) {
@@ -135,34 +286,6 @@ class LabelParserService {
     return bestMatch;
   }
 
-  String? _findTextBelow(List<TextLine> lines, Rect topRect,
-      {int maxDistanceLines = 2}) {
-    TextLine? bestMatch;
-    double minDistance = double.infinity;
-    final double relativeHeight = topRect.height;
-
-    for (var candidate in lines) {
-      Rect cRect = candidate.boundingBox;
-
-      if (cRect.top <= topRect.bottom) continue;
-
-      bool alignedLeft =
-          (cRect.left - topRect.left).abs() < (relativeHeight * 2);
-      bool alignedCenter =
-          (cRect.center.dx - topRect.center.dx).abs() < topRect.width;
-
-      if (alignedLeft || alignedCenter) {
-        double distance = cRect.top - topRect.bottom;
-        if (distance < (relativeHeight * maxDistanceLines * 1.8) &&
-            distance < minDistance) {
-          minDistance = distance;
-          bestMatch = candidate;
-        }
-      }
-    }
-    return bestMatch?.text;
-  }
-
   String? _findPalletsGlobal(RecognizedText text) {
     final palletPattern =
         RegExp(r'(\d+)\s*[\/\|\\]?\s*(?:PAL|PLT)', caseSensitive: false);
@@ -193,7 +316,7 @@ class LabelParserService {
 
   String? _cleanDescription(String? text) {
     if (text == null) return null;
-    return text.trim();
+    return text.trim().replaceAll(RegExp(r'\s+'), ' ');
   }
 }
 
