@@ -2,6 +2,7 @@ import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+import 'package:jar/models/parsed_label_data.dart';
 import 'package:jar/services/label_parser_service.dart';
 
 TextLine _line(String text, double left, double top, double width) => TextLine(
@@ -114,6 +115,52 @@ void main() {
       expect(parsed.product, 'A555');
       expect(parsed.description, isNot('A555'));
       expect(parsed.lot, '99887766');
+    });
+
+    test('la IA no pisa la descripción offline con basura', () {
+      final base = ParsedLabelData(
+        product: '8123T030BRA01',
+        description: 'New Temporada HM319 (AN35/4864)',
+        lot: '0426011008',
+        pallets: '24',
+      );
+
+      final merged = service.mergeAiResult(
+        base,
+        ParsedLabelData(
+          product: '8123T030BRA01',
+          description: 'Quant: 116,736',
+          lot: '0426011008',
+          pallets: '116,736',
+        ),
+      );
+
+      expect(merged.description, 'New Temporada HM319 (AN35/4864)');
+      expect(merged.pallets, '24');
+    });
+
+    test('la IA sí rellena campos que el offline no encontró', () {
+      final base = ParsedLabelData(
+        product: null,
+        description: null,
+        lot: null,
+        pallets: null,
+      );
+
+      final merged = service.mergeAiResult(
+        base,
+        ParsedLabelData(
+          product: ' A555 ',
+          description: 'MANZANA ROJA',
+          lot: ' 12345 ',
+          pallets: '7',
+        ),
+      );
+
+      expect(merged.product, 'A555');
+      expect(merged.description, 'MANZANA ROJA');
+      expect(merged.lot, '12345');
+      expect(merged.pallets, '7');
     });
   });
 }

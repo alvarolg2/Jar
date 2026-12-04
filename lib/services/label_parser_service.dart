@@ -84,6 +84,26 @@ class LabelParserService {
     return await aiService.parseWithAi(rawText);
   }
 
+  /// Fusiona el resultado de la IA sobre el calculado offline, descartando
+  /// los valores de la IA que no sean plausibles (la IA trabaja solo sobre el
+  /// texto plano, sin la información de layout, y puede devolver claves de
+  /// otros campos o números en lugar de la descripción real).
+  ParsedLabelData mergeAiResult(ParsedLabelData base, ParsedLabelData? ai) {
+    if (ai == null) return base;
+    final aiDescription = ai.description;
+    final descriptionPlausible = aiDescription != null &&
+        _looksLikeDescription(aiDescription,
+            product: base.product, lot: base.lot);
+    final aiPallets = ai.pallets;
+    final palletsValid = aiPallets != null && int.tryParse(aiPallets) != null;
+    return ParsedLabelData(
+      product: ai.product?.trim() ?? base.product,
+      description: descriptionPlausible ? aiDescription : base.description,
+      lot: ai.lot?.trim() ?? base.lot,
+      pallets: palletsValid ? aiPallets : base.pallets,
+    );
+  }
+
   /// Busca la descripción en la(s) fila(s) del código de producto: suele estar
   /// en la columna derecha de la misma fila o justo debajo, ignorando líneas
   /// que en realidad son otros campos (Quant:, fechas, pallets, códigos de

@@ -69,7 +69,7 @@ class CreateReceivedViewModel extends BaseViewModel {
 
       final imagePath = pictures.first;
       final inputImage = InputImage.fromFilePath(imagePath);
-      
+
       _textRecognizer ??= TextRecognizer(script: TextRecognitionScript.latin);
       final RecognizedText recognizedText =
           await _textRecognizer!.processImage(inputImage);
@@ -91,16 +91,12 @@ class CreateReceivedViewModel extends BaseViewModel {
 
     try {
       final aiData = await _labelParserService.parseWithAi(recognizedText.text);
-      if (aiData != null) {
-        parsedData = ParsedLabelData(
-          product: aiData.product ?? parsedData.product,
-          description: aiData.description ?? parsedData.description,
-          lot: aiData.lot ?? parsedData.lot,
-          pallets: aiData.pallets ?? parsedData.pallets,
-        );
-      }
+      // La IA nunca pisa con basura: mergeAiResult descarta los campos que
+      // no superan la validación offline.
+      parsedData = _labelParserService.mergeAiResult(parsedData, aiData);
     } catch (e) {
-      print('AI parsing failed: $e');
+      // IA no disponible (sin API key, sin conexión...): se usa el parseo
+      // offline, que ya es fiable.
     }
 
     if (parsedData.product != null)
@@ -135,8 +131,7 @@ class CreateReceivedViewModel extends BaseViewModel {
   Future<Product> _findOrCreateProduct(String name, String description) async {
     if (name.trim().isEmpty) throw Exception(_l10n.productNameRequired);
 
-    Product? existingProduct =
-        await _productRepo.findByName(name);
+    Product? existingProduct = await _productRepo.findByName(name);
 
     if (existingProduct != null) {
       final bool needsUpdate = description.trim().isNotEmpty &&
@@ -155,8 +150,7 @@ class CreateReceivedViewModel extends BaseViewModel {
       }
     } else {
       final newProduct = Product(name: name, description: description);
-      int newProductId =
-          await _productRepo.insert(newProduct);
+      int newProductId = await _productRepo.insert(newProduct);
       return Product(id: newProductId, name: name, description: description);
     }
   }
@@ -165,8 +159,7 @@ class CreateReceivedViewModel extends BaseViewModel {
     if (name.trim().isEmpty) throw Exception(_l10n.lotNameRequired);
     Lot? existingLot = await _lotRepo.findByName(name);
     if (existingLot != null) return existingLot;
-    int newLotId = await _lotRepo
-        .insert(Lot(name: name, product: product));
+    int newLotId = await _lotRepo.insert(Lot(name: name, product: product));
     return Lot(id: newLotId, name: name, product: product);
   }
 
