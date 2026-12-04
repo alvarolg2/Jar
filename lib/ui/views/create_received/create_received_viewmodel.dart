@@ -89,14 +89,26 @@ class CreateReceivedViewModel extends BaseViewModel {
     ParsedLabelData parsedData =
         _labelParserService.parseRecognizedText(recognizedText);
 
-    try {
-      final aiData = await _labelParserService.parseWithAi(recognizedText.text);
-      // La IA nunca pisa con basura: mergeAiResult descarta los campos que
-      // no superan la validación offline.
-      parsedData = _labelParserService.mergeAiResult(parsedData, aiData);
-    } catch (e) {
-      // IA no disponible (sin API key, sin conexión...): se usa el parseo
-      // offline, que ya es fiable.
+    // Con formatos de etiqueta estables (packing lists) el parser offline ya
+    // resuelve el caso habitual; la IA (que solo ve el texto plano, sin
+    // layout) se reserva como red de seguridad cuando al offline le falta
+    // algún campo, ahorrando latencia y cuota en cada escaneo.
+    final missingAnyField = parsedData.product == null ||
+        parsedData.description == null ||
+        parsedData.lot == null ||
+        parsedData.pallets == null;
+
+    if (missingAnyField) {
+      try {
+        final aiData =
+            await _labelParserService.parseWithAi(recognizedText.text);
+        // La IA nunca pisa con basura: mergeAiResult descarta los campos que
+        // no superan la validación offline.
+        parsedData = _labelParserService.mergeAiResult(parsedData, aiData);
+      } catch (e) {
+        // IA no disponible (sin API key, sin conexión...): se usa el parseo
+        // offline, que ya es fiable.
+      }
     }
 
     if (parsedData.product != null)
